@@ -1,0 +1,171 @@
+---
+title: "NeuralR — Phase 1: Mathematical Foundations & From-Scratch Implementation"
+subtitle: "From a Single Neuron to SVM Kernels, Gradient Boosting, and Bayesian Inference"
+author: "NeuralR Project"
+date: today
+format:
+  pdf:
+    toc: true
+    number-sections: true
+    colorlinks: true
+    geometry: margin=1in
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+# Introduction & Roadmap
+
+The goal of **NeuralR** is to design a hybrid machine learning architecture that combines the **hierarchical representation power of neural networks** with the **high-dimensional adaptability and margin geometry of Support Vector Machines (SVMs)**—all implemented **from scratch in base R**.
+
+Before building a multi-neuron network (Phase 2: a 3-neuron network and its SVM-neuron hybrid), **Phase 1** establishes a rigorous foundation at the **single-unit level** across four paradigms:
+
+1. **Standard Single Neuron** (Logistic Regression via Gradient Descent)
+2. **SVM-Neuron** (Linear Max-Margin & RBF Kernel Pegasos)
+3. **Gradient Boosting Machine** (Functional Gradient Descent with Decision Stumps)
+4. **Bayesian Belief Neuron** (Laplace Approximation & Predictive Uncertainty)
+
+---
+
+# Audit of Original Code
+
+Before extending `NeuralProgramation.R` and `FirstNeuralNetwork .R`, we identified and fixed several mathematical and implementation bugs:
+
+- **Weight initialization (`NeuralProgramation.R`)**: `runif(dim(x))` passes a 2-element vector to `runif(n)`, which only uses the first element. The corrected initialization draws $W \sim \mathcal{N}(0, 0.01^2)$ of shape $(p, 1)$ and scalar bias $b = 0$.
+- **Bias dimension**: `b = vector("numeric", dim(x)[2])` created a vector of length $p$ instead of a scalar $b \in \mathbb{R}$, causing R vector-recycling issues when $n \bmod p \neq 0$.
+- **Numerical stability**: `log_loss` lacked $\epsilon$-clipping (`1e-15`), producing `NaN` whenever $\hat{p} \to 0$ or $1$.
+- **Symmetry breaking (`FirstNeuralNetwork .R`)**: Initializing `W1` and `W2` to a constant `0.1` causes every hidden neuron to compute identical gradients and remain identical forever. Random small initialization breaks symmetry.
+
+---
+
+# Mathematical Foundations & Equivalent R Code
+
+Let $X \in \mathbb{R}^{n \times p}$ be the standardized feature matrix ($n$ samples, $p$ features) and $y \in \{0, 1\}^n$ be the binary target vector.
+
+## Standard Single Neuron (Logistic Regression)
+
+### Mathematics
+A single artificial neuron computes an affine transformation followed by a sigmoid activation:
+$$z_i = x_i^\top w + b, \qquad \hat{p}_i = \sigma(z_i) = \frac{1}{1 + e^{-z_i}}$$
+
+We minimize the **Binary Cross-Entropy (Log-Loss)**:
+$$\mathcal{L}(w, b) = -\frac{1}{n} \sum_{i=1}^n \left[ y_i \log \hat{p}_i + (1 - y_i) \log (1 - \hat{p}_i) \right]$$
+
+Using the chain rule ($\frac{\partial \mathcal{L}}{\partial z_i} = \frac{1}{n}(\hat{p}_i - y_i)$), the exact gradients are:
+$$\nabla_w \mathcal{L} = \frac{1}{n} X^\top (\hat{p} - y), \qquad \frac{\partial \mathcal{L}}{\partial b} = \frac{1}{n} \sum_{i=1}^n (\hat{p}_i - y_i)$$
+
+### Complexity
+- **Time**: $\mathcal{O}(T \cdot n \cdot p)$ for $T$ gradient descent iterations.
+- **Space**: $\mathcal{O}(n \cdot p + p)$ for data and parameters.
+
+### Equivalent R Code
+```r
+sigmoid <- function(z) {
+  ifelse(z >= 0, 1 / (1 + exp(-z)), exp(z) / (1 + exp(z)))
+}
+
+# Inside training loop:
+Z <- as.vector(X %*% W) + b
+A <- sigmoid(Z)
+err <- A - y
+dW <- (1 / n) * crossprod(X, err)
+db <- mean(err)
+W <- W - lr * dW
+b <- b - lr * db
+```
+
+---
+
+## SVM-Neuron: Margin Geometry & Kernel Trick
+
+### Linear SVM-Neuron (Primal Formulation)
+Instead of probability calibration, an SVM maximizes the **geometric margin** $\frac{2}{\|w\|_2}$ between classes $y_i \in \{-1, +1\}$ by minimizing the regularized **Hinge Loss**:
+$$\mathcal{L}_{\text{SVM}}(w, b) = \frac{\lambda}{2} \|w\|_2^2 + \frac{1}{n} \sum_{i=1}^n \max\big(0,\, 1 - y_i(x_i^\top w + b)\big)$$
+
+For active margin violators $\mathcal{I} = \{i : y_i(x_i^\top w + b) < 1\}$, the subgradient is:
+$$\nabla_w \mathcal{L}_{\text{SVM}} = \lambda w - \frac{1}{n} \sum_{i \in \mathcal{I}} y_i x_i, \qquad \frac{\partial \mathcal{L}_{\text{SVM}}}{\partial b} = -\frac{1}{n} \sum_{i \in \mathcal{I}} y_i$$
+
+### Kernel SVM-Neuron (High-Dimensional Adaptability)
+A linear hyperplane cannot separate non-linear manifolds (e.g., concentric circles). By the **Representer Theorem**, the optimal weight vector in an infinite-dimensional Hilbert space $\mathcal{H}$ induced by a kernel $K(x_i, x_j) = \langle \phi(x_i), \phi(x_j) \rangle_{\mathcal{H}}$ lies in the span of the training data:
+$$f(x) = \sum_{j=1}^n \alpha_j y_j K(x_j, x) + b, \qquad \alpha_j \ge 0$$
+
+Using the **Radial Basis Function (RBF) / Gaussian kernel**:
+$$K(x_i, x_j) = \exp\left(-\gamma \|x_i - x_j\|_2^2\right)$$
+
+We optimize $\alpha$ via **Stochastic Kernel Pegasos**: at step $t$, sample $i \sim \text{Uniform}\{1,\dots,n\}$, shrink $\alpha \leftarrow (1 - \frac{1}{t + 10})\alpha$, and if $y_i f(x_i) < 1$, update $\alpha_i \leftarrow \alpha_i + \frac{1}{\lambda(t + 10)}$.
+
+### Complexity
+- **Kernel Matrix Precomputation**: $\mathcal{O}(n^2 p)$ time, $\mathcal{O}(n^2)$ memory.
+- **Training ($T$ Pegasos steps)**: $\mathcal{O}(T \cdot n)$ time.
+- **Inference**: $\mathcal{O}(n_{\text{SV}} \cdot p)$ per query, where $n_{\text{SV}} \le n$ is the number of support vectors ($\alpha_j > 0$).
+
+---
+
+## Gradient Boosting Machine (GBM)
+
+### Mathematics
+Rather than optimizing parameters of a single function, GBM performs **gradient descent in function space**:
+$$F_M(x) = F_0 + \nu \sum_{m=1}^M h_m(x)$$
+where $F_0 = \log\frac{\bar{y}}{1 - \bar{y}}$ is the log-odds baseline, $\nu \in (0, 1]$ is the shrinkage (learning rate), and each weak learner $h_m(x)$ is a 1-split **decision stump** fit to the negative gradient (pseudo-residuals) of log-loss:
+$$r_{i,m} = -\left[\frac{\partial \mathcal{L}(y_i, F(x_i))}{\partial F(x_i)}\right]_{F=F_{m-1}} = y_i - \sigma(F_{m-1}(x_i))$$
+
+For each leaf $R_{j,m}$, a second-order **Newton-Raphson step** gives the optimal log-odds update:
+$$\gamma_{j,m} = \frac{\sum_{i \in R_{j,m}} r_{i,m}}{\sum_{i \in R_{j,m}} p_{i,m}(1 - p_{i,m})}, \qquad p_{i,m} = \sigma(F_{m-1}(x_i))$$
+
+### Complexity
+- **Time**: $\mathcal{O}(M \cdot p \cdot n^2)$ with naive threshold scanning (reducible to $\mathcal{O}(M \cdot p \cdot n \log n)$ with pre-sorted indices).
+- **Space**: $\mathcal{O}(M)$ for $M$ stumps (plus $\mathcal{O}(n)$ working vectors).
+
+---
+
+## Bayesian Belief Neuron (Laplace Approximation)
+
+### Mathematics
+Instead of a point estimate $w^*$, a Bayesian neuron places a Gaussian prior $w \sim \mathcal{N}(0, \alpha^{-1} I)$ over the augmented weight vector $w \in \mathbb{R}^{p+1}$ (with $x_{\text{aug}} = [1, x^\top]^\top$).
+
+1. **MAP Estimate**: Minimize the negative log-posterior via Newton-Raphson (IRLS):
+   $$w_{\text{MAP}} = \arg\min_w \left[ -\sum_{i=1}^n \big(y_i \log \sigma(z_i) + (1-y_i)\log(1-\sigma(z_i))\big) + \frac{\alpha}{2} \|w\|_2^2 \right]$$
+   with Hessian $H = \alpha I + X_{\text{aug}}^\top R X_{\text{aug}}$, where $R = \text{diag}\big(\hat{p}_i(1 - \hat{p}_i)\big)$.
+
+2. **Laplace Posterior**: Approximate the posterior as a multivariate Gaussian:
+   $$p(w \mid \mathcal{D}) \approx \mathcal{N}(w_{\text{MAP}}, \Sigma), \qquad \Sigma = H^{-1}$$
+
+3. **Predictive Distribution**: Marginalizing over $w$ for a new input $x_*$ yields logit mean $\mu_z = x_*^\top w_{\text{MAP}}$ and epistemic variance $\sigma_z^2 = x_*^\top \Sigma x_*$. Using MacKay's probit approximation:
+   $$P(y_* = 1 \mid x_*, \mathcal{D}) \approx \sigma\!\left(\frac{\mu_z}{\sqrt{1 + \frac{\pi}{8}\sigma_z^2}}\right)$$
+   Far from training data, $\sigma_z^2$ grows, naturally softening confidence toward $0.5$.
+
+### Complexity
+- **Time**: $\mathcal{O}(K \cdot (n p^2 + p^3))$ for $K$ Newton steps (typically $K \le 15$).
+- **Space**: $\mathcal{O}(p^2)$ for the Hessian and posterior covariance $\Sigma$.
+
+---
+
+# Live Benchmarks
+
+We evaluate all five models on two datasets:
+1. **Iris (`versicolor` vs `virginica`, 4 features)**: overlapping / nearly linear boundary.
+2. **2D Concentric Circles ($n=300$)**: strictly non-linear boundary.
+
+```{r}
+source("phase1_benchmark.R")
+```
+
+## Complexity & Trade-Off Summary
+
+| Model | Train Time Complexity | Inference Complexity | Non-Linear? | Uncertainty? |
+| :--- | :--- | :--- | :---: | :---: |
+| **Single Neuron (Logistic)** | $\mathcal{O}(T n p)$ | $\mathcal{O}(p)$ | No | Point prob. |
+| **Linear SVM-Neuron** | $\mathcal{O}(T n p)$ | $\mathcal{O}(p)$ | No | Margin only |
+| **Kernel SVM-Neuron (RBF)** | $\mathcal{O}(n^2 p + T n)$ | $\mathcal{O}(n_{\text{SV}} p)$ | **Yes** ($\infty$-dim) | Margin only |
+| **GBM (Decision Stumps)** | $\mathcal{O}(M p n^2)$ | $\mathcal{O}(M)$ | **Yes** (axis-aligned) | Point prob. |
+| **Bayesian Neuron (Laplace)** | $\mathcal{O}(K(n p^2 + p^3))$ | $\mathcal{O}(p^2)$ | No | **Yes** ($\sigma_z^2$) |
+
+---
+
+# Next Step: Phase 2 (3-Neuron Network & Hybrid SVM-NN)
+
+With Phase 1 validated, Phase 2 will:
+1. Build a **3-neuron neural network** from scratch (2 hidden neurons + 1 output neuron, then 3 hidden neurons + 1 output) with proper Xavier/He initialization and vectorized backpropagation.
+2. Replace each neuron's internal linear dot-product $w^\top x + b$ with a **localized RBF / Kernel SVM unit** $\sum_{s} \alpha_s y_s K(x_s, x) + b$, creating a **Kernel-SVM Neural Network**.
+3. Benchmark the 3-neuron Standard NN vs. Standalone Kernel SVM vs. Hybrid SVM-NN on both `iris` and non-linear manifolds.
